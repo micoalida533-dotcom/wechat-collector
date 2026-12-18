@@ -23,6 +23,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -31,6 +32,19 @@ import uuid
 
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
+
+# 网页控制台会跨线程复用同一条 SQLite 连接（本地单用户），允许 check_same_thread=False；
+# 访问由 serve_web 里的锁串行化。
+_sqlite3_connect = sqlite3.connect
+
+
+def _connect_allowing_threads(*args, **kwargs):
+    kwargs.setdefault('check_same_thread', False)
+    return _sqlite3_connect(*args, **kwargs)
+
+
+sqlite3.connect = _connect_allowing_threads
+
 sys.path.insert(0, str(HERE / 'vendor'))
 import reader  # noqa: E402  (vendored, see vendor/ORIGIN.md)
 
@@ -636,6 +650,62 @@ def serve_web(ws, port=8765, host='127.0.0.1'):
 
     scan_lock = threading.Lock()
     _stop = threading.Event()
+    cache = {'lock': threading.RLock(), 'db': None, 'conn': None, 'shards': None,
+             'scratch': None, 'cands': None, 'root': default_scratch_root(ws), 'at': 0.0}
+
+    def _close_cache():
+        with cache['lock']:
+            try:
+                for _, s, _ in (cache['shards'] or []):
+                    try:
+                        s.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                if cache['db'] is not None:
+                    close_db(cache['db'], [cache['conn']] if cache['conn'] is not None else [],
+                             cache['cands'] or set(), cache['scratch'], cache['root'])
+                try:
+                    cache['root'].rmdir()
+                except OSError:
+                    pass
+            except Exception:  # noqa: BLE001
+                pass
+            cache.update(db=None, conn=None, shards=None, scratch=None, cands=None, at=0.0)
+
+    def _get_db(force=False):
+        """复用同一个解密连接（首次 20~25s，之后毫秒级）；5 分钟后或 force=True 时重建。"""
+        with cache['lock']:
+            if cache['db'] is not None and not force and time.time() - cache['at'] < 300:
+                return cache['db'], cache['conn'], cache['shards']
+            if cache['db'] is not None:
+                try:
+                    for _, s, _ in (cache['shards'] or []):
+                        try:
+                            s.close()
+                        except Exception:  # noqa: BLE001
+                            pass
+                    if cache['conn'] is not None:
+                        cache['conn'].close()
+                    close_db(cache['db'], [], cache['cands'] or set(), cache['scratch'], cache['root'])
+                except Exception:  # noqa: BLE001
+                    pass
+                cache.update(db=None, conn=None, shards=None, scratch=None, cands=None, at=0.0)
+            cfg = ws.get_config()
+            with open(os.devnull, 'w') as dn, \
+                    contextlib.redirect_stdout(dn), contextlib.redirect_stderr(dn):
+                db, conn, scratch, cands = open_db(cfg.get('db_dir'), cfg.get('account'),
+                                                   scratch_root=cache['root'])
+                shards = message_shards(db)
+            cache.update(db=db, conn=conn, shards=shards, scratch=scratch, cands=cands, at=time.time())
+            return db, conn, shards
+
+    def _safe_warm():
+        try:
+            _get_db()
+        except Exception:  # noqa: BLE001
+            pass
+
+    threading.Thread(target=_safe_warm, daemon=True).start()
 
     def _fallback_loop():
         """schtasks 注册失败时：控制台开着就由这里按 schedule 定时触发。"""
@@ -700,38 +770,26 @@ def serve_web(ws, port=8765, host='127.0.0.1'):
                     kind = (qs.get('kind') or ['group'])[0]
                     q = (qs.get('q') or [''])[0].strip()
                     with_activity = (qs.get('activity') or ['1'])[0] != '0'
-                    db, conn, scratch, cands = None, None, None, None
-                    root = default_scratch_root(ws)
                     try:
-                        cfg = ws.get_config()
-                        with open(os.devnull, 'w') as dn, \
-                                contextlib.redirect_stdout(dn), contextlib.redirect_stderr(dn):
-                            db, conn, scratch, cands = open_db(cfg.get('db_dir'), cfg.get('account'), scratch_root=root)
-                        rows = search_sessions(conn, kind, q)
-                        if with_activity and rows:
-                            with open(os.devnull, 'w') as dn, \
-                                    contextlib.redirect_stdout(dn), contextlib.redirect_stderr(dn):
-                                shards = message_shards(db)
+                        with cache['lock']:
+                            if cache['db'] is None:
+                                _get_db()
                             try:
+                                rows = search_sessions(cache['conn'], kind, q)
+                                shards = cache['shards']
+                            except Exception:  # noqa: BLE001
+                                _, _, shards = _get_db(force=True)
+                                rows = search_sessions(cache['conn'], kind, q)
+                            if with_activity and rows:
                                 act = session_activity(shards, [r['username'] for r in rows])
-                            finally:
-                                for _, s, _ in shards:
-                                    try:
-                                        s.close()
-                                    except Exception:  # noqa: BLE001
-                                        pass
-                            for r in rows:
-                                t = act.get(r['username'])
-                                r['last_activity'] = (datetime.fromtimestamp(t, TZ).isoformat(timespec='seconds')
-                                                      if t else None)
-                            rows.sort(key=lambda r: (r.get('last_activity') or ''), reverse=True)
-                        return self._send({'ok': True, 'data': {'kind': kind, 'items': rows}})
-                    finally:
-                        try:
-                            close_db(db, [conn] if conn is not None else [], cands or set(), scratch, root)
-                            root.rmdir()
-                        except Exception:  # noqa: BLE001
-                            pass
+                                for r in rows:
+                                    tv = act.get(r['username'])
+                                    r['last_activity'] = (datetime.fromtimestamp(tv, TZ).isoformat(timespec='seconds')
+                                                          if tv else None)
+                                rows.sort(key=lambda r: (r.get('last_activity') or ''), reverse=True)
+                    except Exception as exc:  # noqa: BLE001
+                        return self._send({'ok': False, 'error': str(exc)}, 500)
+                    return self._send({'ok': True, 'data': {'kind': kind, 'items': rows}})
                 return self._send({'ok': False, 'error': 'not found'}, 404)
             except Exception as exc:  # noqa: BLE001
                 return self._send({'ok': False, 'error': str(exc)}, 500)
@@ -792,6 +850,7 @@ def serve_web(ws, port=8765, host='127.0.0.1'):
         pass
     finally:
         _stop.set()
+        _close_cache()
         srv.server_close()
 
 
