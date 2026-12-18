@@ -1,0 +1,9 @@
+out/
+runs/
+.venv/
+__pycache__/
+*.pyc
+*.zip
+*.jsonl
+!examples/*.jsonl
+data/

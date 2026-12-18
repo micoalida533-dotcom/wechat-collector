@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>wechat-collector 控制台</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1f2328;--muted:#6b7280;--line:#e5e7eb;--accent:#2f6fed;--ok:#12805c;--bad:#c0392b;}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.5 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--fg)}
+main{max-width:980px;margin:0 auto;padding:18px 16px 60px}
+h1{font-size:20px;margin:0 0 4px}
+h2{font-size:15px;margin:0 0 8px}
+.sub{color:var(--muted);font-size:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:12px 0}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+input[type=text],input[type=number]{border:1px solid var(--line);border-radius:6px;padding:6px 8px;font:inherit;min-width:0}
+input[type=text]{flex:1}
+button{border:1px solid var(--line);background:#fff;border-radius:6px;padding:6px 12px;font:inherit;cursor:pointer}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button:disabled{opacity:.5;cursor:default}
+.tabs{display:flex;gap:6px;margin-bottom:8px}
+.tabs button.on{background:var(--fg);color:#fff;border-color:var(--fg)}
+.list{max-height:340px;overflow:auto;border:1px solid var(--line);border-radius:8px;background:#fff}
+.item{display:flex;gap:10px;align-items:center;padding:6px 10px;border-bottom:1px solid var(--line)}
+.item:last-child{border-bottom:0}
+.item .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item .act{color:var(--muted);font-size:12px;white-space:nowrap}
+.tag{font-size:11px;border:1px solid var(--line);border-radius:4px;padding:0 4px;color:var(--muted)}
+.sel{display:flex;gap:6px;flex-wrap:wrap}
+.sel .chip{border:1px solid var(--line);border-radius:999px;padding:2px 8px;font-size:12px;background:#fff}
+.sel .chip b{font-weight:600}
+.sel .chip a{color:var(--bad);cursor:pointer;margin-left:4px;text-decoration:none}
+.status{font-size:12px;color:var(--muted)}
+.status b{color:var(--fg)}
+.ok{color:var(--ok)}.bad{color:var(--bad)}
+.hint{font-size:12px;color:var(--muted);margin-top:6px}
+</style>
+</head>
+<body>
+<main>
+<h1>wechat-collector 控制台</h1>
+<div class="sub">本地运行（仅 127.0.0.1）。只读取本机已登录的微信数据库，不上传数据。</div>
+
+<div class="card" id="statusCard">
+  <div class="status" id="statusLine">加载中…</div>
+</div>
+
+<div class="card">
+  <h2>1. 连接 wechat-cli（首次必填）</h2>
+  <div class="row">
+    <input type="text" id="cfgIndex" placeholder="索引目录，例如 D:\wechat-index（也可留空，用 wechat-cli 自己的默认库）">
+  </div>
+  <div class="row" style="margin-top:6px">
+    <input type="text" id="cfgCli" placeholder="wechat-cli 路径，例如 D:\wechat-cli\wechat-cli.cmd 或 ...\wechat_cli.py">
+    <button id="btnCfg">保存</button>
+  </div>
+  <div class="hint">上次扫描会用这条命令把导出内容 sync 进索引：<code>wechat-cli --home &lt;索引目录&gt; sync --source &lt;manifest&gt;</code>。</div>
+</div>
+
+<div class="card">
+  <h2>2. 选择要扫描的会话</h2>
+  <div class="tabs">
+    <button id="tabGroup" class="on">群聊</button>
+    <button id="tabDirect">私聊（需搜索）</button>
+  </div>
+  <div class="row">
+    <input type="text" id="q" placeholder="搜索群名 / 备注名 / 昵称">
+    <button id="btnSearch" class="primary">搜索</button>
+  </div>
+  <div class="hint" id="searchHint"></div>
+  <div class="list" id="list"></div>
+  <div style="margin-top:8px"><b>已选 <span id="selCount">0</span> 个</b></div>
+  <div class="sel" id="selBox"></div>
+  <div class="row" style="margin-top:8px">
+    <button id="btnSaveSel" class="primary">保存选择</button>
+    <span class="status" id="selMsg"></span>
+  </div>
+</div>
+
+<div class="card">
+  <h2>3. 扫描</h2>
+  <div class="row">
+    <button id="btnScan" class="primary">立即扫描</button>
+    <span class="status" id="scanMsg"></span>
+  </div>
+  <div class="hint">导出选中的会话 → <code>wechat-cli sync</code> 去重入库 → 删除本次导出副本。没有新消息也算成功。</div>
+</div>
+
+<div class="card">
+  <h2>4. 定时扫描（Windows 任务计划）</h2>
+  <div class="row">
+    每 <input type="number" id="everyMin" min="1" max="1439" style="width:80px" placeholder="N"> 分钟
+    <button id="btnSched">保存定时</button>
+    <button id="btnSchedOff">关闭定时</button>
+  </div>
+  <div class="row" style="margin-top:6px">
+    或每天 <input type="text" id="dailyTimes" placeholder="22:00, 23:30（可留空）">
+  </div>
+  <div class="status" id="schedMsg" style="margin-top:6px"></div>
+  <div class="hint">定时由 Windows 自带的任务计划（schtasks）跑；网页关掉也会照常触发。电脑休眠/未登录微信时会错过，下次触发会补上（按消息 ID 去重）。</div>
+</div>
+
+</main>
+<script>
+const $ = s => document.querySelector(s);
+let state = null, kind = 'group', selMap = new Map(), results = [];
+
+function fmt(t){ if(!t) return '—'; return String(t).replace('T',' ').slice(0,16); }
+
+async function api(path, opt){
+  const r = await fetch(path, opt);
+  const j = await r.json().catch(()=>({ok:false,error:'bad json'}));
+  if(!j.ok) throw new Error(j.error || '请求失败');
+  return j.data;
+}
+
+function renderStatus(){
+  const d = state;
+  const ls = d.lastScan;
+  let s = `微信 <b>${d.wechat_version || '未运行'}</b>${d.wechat_running ? '' : ' <span class="bad">(Weixin.exe 未检测到)</span>'}`;
+  s += ` ｜ 数据目录 <b>${d.data_dir}</b>`;
+  s += ` ｜ 已选 <b>${(d.selection.sessions||[]).length}</b>`;
+  if(ls){
+    s += ` ｜ 上次扫描 <b class="${ls.ok?'ok':'bad'}">${ls.ok?'成功':'失败'}</b> @ ${fmt(ls.at)}`;
+    if(ls.ok) s += `（${ls.records ?? 0} 条，新增 ${ls.inserted ?? 0}，${ls.duration_s ?? '?'}s）`;
+    else s += `：${ls.error || ''}`;
+  } else s += ' ｜ 尚未扫描';
+  if(d.consecutiveFailures) s += ` ｜ 连续失败 <b class="bad">${d.consecutiveFailures}</b> 次`;
+  $('#statusLine').innerHTML = s;
+  $('#cfgIndex').value = d.config.index_home || '';
+  $('#cfgCli').value = d.config.wechat_cli || '';
+  renderSel();
+  const sc = d.schedule || {};
+  if(sc.registered){
+    let t = sc.every_minutes ? `每 ${sc.every_minutes} 分钟` : '';
+    if((sc.daily_times||[]).length) t += (t?' / ':'') + '每天 ' + sc.daily_times.join('、');
+    $('#schedMsg').className = 'status ok';
+    $('#schedMsg').textContent = '定时运行中：' + t + '（任务 ' + (sc.tasks||[]).join(', ') + '）';
+  } else if(sc.enabled && sc.fallback){
+    let t = sc.every_minutes ? `每 ${sc.every_minutes} 分钟` : '';
+    if((sc.daily_times||[]).length) t += (t?' / ':'') + '每天 ' + sc.daily_times.join('、');
+    $('#schedMsg').className = 'status';
+    $('#schedMsg').textContent = '系统任务计划不可用，已改为内置定时器（' + t + '）——只有保持本控制台开着才生效';
+  } else {
+    $('#schedMsg').className = 'status';
+    $('#schedMsg').textContent = '定时未开启';
+  }
+}
+
+function renderSel(){
+  const m = new Map();
+  if(state) for(const s of (state.selection.sessions||[])) m.set(s.username, s);
+  selMap = m;
+  $('#selCount').textContent = m.size;
+  const box = $('#selBox'); box.innerHTML = '';
+  for(const s of m.values()){
+    const el = document.createElement('span'); el.className='chip';
+    el.innerHTML = `<b>${escapeHtml(s.name||s.username)}</b><span class="tag">${s.kind==='direct'?'私聊':'群聊'}</span><a title="移除" data-u="${escapeAttr(s.username)}">×</a>`;
+    box.appendChild(el);
+  }
+  box.querySelectorAll('a').forEach(a=>a.onclick=()=>{ selMap.delete(a.dataset.u); pushSelection(); });
+  syncChecks();
+}
+
+function escapeHtml(s){ return String(s??'').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function escapeAttr(s){ return escapeHtml(s); }
+
+let selTimer=null;
+async function pushSelection(showMsg){
+  clearTimeout(selTimer);
+  selTimer = setTimeout(async ()=>{
+    try{
+      const sessions = [...selMap.values()].map(s=>({username:s.username, kind:s.kind, name:s.name}));
+      state.selection = await api('/api/selection', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({sessions})});
+      if(showMsg){ $('#selMsg').textContent = '已保存 ' + sessions.length + ' 个'; setTimeout(()=>$('#selMsg').textContent='', 2000); }
+      $('#selCount').textContent = sessions.length;
+      renderStatusOnly();
+    }catch(e){ $('#selMsg').textContent = '保存失败：' + e.message; }
+  }, showMsg?0:250);
+}
+function renderStatusOnly(){
+  const d=state, ls=d.lastScan;
+  let s = `微信 <b>${d.wechat_version || '未运行'}</b>${d.wechat_running ? '' : ' <span class="bad">(Weixin.exe 未检测到)</span>'}`;
+  s += ` ｜ 数据目录 <b>${d.data_dir}</b> ｜ 已选 <b>${(d.selection.sessions||[]).length}</b>`;
+  $('#statusLine').innerHTML = s;
+}
+
+function syncChecks(){
+  document.querySelectorAll('#list input[type=checkbox]').forEach(cb=>{
+    cb.checked = selMap.has(cb.dataset.u);
+  });
+}
+
+async function doSearch(){
+  const q = $('#q').value.trim();
+  if(kind==='direct' && !q){ $('#searchHint').textContent='私聊必须输入关键词（备注名或昵称）才会列出来。'; $('#list').innerHTML=''; return; }
+  $('#list').innerHTML = '<div class="item">查询中…</div>';
+  try{
+    const d = await api('/api/sessions?kind='+kind+'&q='+encodeURIComponent(q));
+    results = d.items || [];
+    $('#searchHint').textContent = `共 ${results.length} 条` + (kind==='direct' ? '（仅显示匹配关键词的私聊）' : '');
+    const box = $('#list'); box.innerHTML='';
+    if(!results.length){ box.innerHTML = '<div class="item">没有匹配</div>'; return; }
+    for(const it of results){
+      const div = document.createElement('label'); div.className='item';
+      const cb = document.createElement('input'); cb.type='checkbox'; cb.dataset.u=it.username;
+      cb.checked = selMap.has(it.username);
+      cb.onchange = ()=>{
+        if(cb.checked) selMap.set(it.username, {username:it.username, kind:it.kind, name:it.name});
+        else selMap.delete(it.username);
+        renderSel();
+      };
+      const nm = document.createElement('span'); nm.className='name';
+      nm.textContent = it.name + (it.remark && it.remark!==it.name ? `（${it.nick_name||it.username}）` : '');
+      const act = document.createElement('span'); act.className='act';
+      act.textContent = it.last_activity ? fmt(it.last_activity) : '';
+      div.appendChild(cb); div.appendChild(nm); div.appendChild(act);
+      box.appendChild(div);
+    }
+  }catch(e){ $('#searchHint').textContent='查询失败：'+e.message; $('#list').innerHTML=''; }
+}
+
+async function loadState(){
+  try{ state = await api('/api/state'); renderStatus(); }
+  catch(e){ $('#statusLine').innerHTML = '<span class="bad">加载失败：'+escapeHtml(e.message)+'</span>'; }
+}
+
+$('#tabGroup').onclick = ()=>{ kind='group'; $('#tabGroup').classList.add('on'); $('#tabDirect').classList.remove('on'); $('#q').placeholder='搜索群名 / 备注名'; doSearch(); };
+$('#tabDirect').onclick = ()=>{ kind='direct'; $('#tabDirect').classList.add('on'); $('#tabGroup').classList.remove('on'); $('#q').placeholder='输入备注名或昵称关键词'; $('#list').innerHTML=''; $('#searchHint').textContent='私聊只按关键词搜索后列出，不会列出全部好友。'; };
+$('#btnSearch').onclick = doSearch;
+$('#q').addEventListener('keydown', e=>{ if(e.key==='Enter') doSearch(); });
+$('#btnSaveSel').onclick = ()=>pushSelection(true);
+$('#btnCfg').onclick = async ()=>{
+  try{ await api('/api/config', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({index_home:$('#cfgIndex').value.trim(), wechat_cli:$('#cfgCli').value.trim()})}); await loadState(); $('#statusLine').innerHTML += ' ｜ <span class="ok">已保存配置</span>'; }
+  catch(e){ alert('保存失败：'+e.message); }
+};
+$('#btnScan').onclick = async ()=>{
+  $('#btnScan').disabled = true; $('#scanMsg').textContent = '扫描中…（导出 + sync）';
+  try{
+    await api('/api/scan', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+    for(let i=0;i<120;i++){
+      await new Promise(r=>setTimeout(r,1500));
+      await loadState();
+      const ls = state.lastScan;
+      if(ls && ls.ok && Date.now() - new Date(ls.at).getTime() < 300000 && i>=1){
+        $('#scanMsg').innerHTML = `<span class="ok">完成</span>：${ls.records} 条，新增 ${ls.inserted}，用时 ${ls.duration_s}s`; break;
+      }
+      if(state.consecutiveFailures && state.lastScan && !state.lastScan.ok && Date.now() - new Date(state.lastScan.at).getTime() < 300000){
+        $('#scanMsg').innerHTML = `<span class="bad">失败</span>：${escapeHtml(state.lastScan.error||'')}`; break;
+      }
+    }
+  }catch(e){ $('#scanMsg').innerHTML = `<span class="bad">失败</span>：${escapeHtml(e.message)}`; }
+  $('#btnScan').disabled = false;
+};
+$('#btnSched').onclick = async ()=>{
+  const m = parseInt($('#everyMin').value||'0',10)||0;
+  const times = $('#dailyTimes').value.split(',').map(s=>s.trim()).filter(Boolean);
+  try{ await api('/api/schedule', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({every_minutes:m, daily_times:times})}); await loadState(); }
+  catch(e){ $('#schedMsg').textContent = '失败：'+e.message; }
+};
+$('#btnSchedOff').onclick = async ()=>{
+  try{ await api('/api/schedule', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({enabled:false})}); await loadState(); }
+  catch(e){ $('#schedMsg').textContent = '失败：'+e.message; }
+};
+
+loadState();
+</script>
+</body>
+</html>
